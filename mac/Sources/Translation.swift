@@ -34,7 +34,6 @@ struct TranslationInput: Encodable {
 struct ProviderSettings {
     static let endpointKey = "translation.endpoint"
     static let modelKey = "translation.model"
-    static let maxLength = 8_000
     static let loopbackHosts: Set<String> = ["localhost", "127.0.0.1", "::1", "[::1]"]
     let endpoint: URL
     let model: String

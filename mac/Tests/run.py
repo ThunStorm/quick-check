@@ -20,7 +20,9 @@ class Provider(BaseHTTPRequestHandler):
         assert system["role"] == "system" and user["role"] == "user"
         payload = json.loads(user["content"])
         multilingual = payload["text"] == "Le train part demain matin."
-        if multilingual:
+        if request["model"] == "long":
+            assert payload["text"] == "长文本" * 3000
+        elif multilingual:
             assert payload["from"] == "French" and payload["to"] == "Korean"
         else:
             assert payload["text"] == "我这边都行，你定吧。"

@@ -109,6 +109,8 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
     private var localTranslationHost: NSView?
     private var presentingSystemUI = false
     private var generation = 0
+    private var enterFailures = 0
+    private var localAttemptFromEnter = false
     private var anchorToStatusItem = false
 
     init(statusButton: NSStatusBarButton?, dictionary: LocalDictionary) {
@@ -416,11 +418,7 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
     private func submitLocalQuery(allowDownload: Bool) {
         guard let direction, canSubmitLocalQuery else { return }
         cancelScheduledLiveTranslation()
-        guard source.count <= ProviderSettings.maxLength else {
-            errorMessage = "最多可翻译 \(ProviderSettings.maxLength) 字符。"
-            render()
-            return
-        }
+        localAttemptFromEnter = allowDownload
         let current = generation
         pendingEngine = .local
         failedTone = nil
@@ -479,13 +477,24 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         localTranslationHost = nil
         switch result {
         case .success(let text):
+            enterFailures = 0
             output = text
             outputEngine = .local
             displayedTone = .original
         case .failure(let error):
             errorMessage = (error as? LocalTranslationError)?.localizedDescription
                 ?? LocalTranslationError.unavailable.localizedDescription
+            if localAttemptFromEnter {
+                enterFailures += 1
+                if enterFailures >= 3 {
+                    enterFailures = 0
+                    localAttemptFromEnter = false
+                    generate(.original)
+                    return
+                }
+            }
         }
+        localAttemptFromEnter = false
         render()
     }
 
@@ -502,6 +511,8 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
 
     private func refreshQuery() {
         cancelTranslation()
+        enterFailures = 0
+        localAttemptFromEnter = false
         failedTone = nil
         errorMessage = nil
         output = nil
@@ -546,11 +557,6 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         guard let direction, !direction.isAlreadyInTarget, !source.isEmpty, pendingEngine == nil else { return }
         cancelScheduledLiveTranslation()
         let text = source
-        guard text.count <= ProviderSettings.maxLength else {
-            errorMessage = "最多可翻译 \(ProviderSettings.maxLength) 字符。"
-            render()
-            return
-        }
         let defaults = UserDefaults.standard
         guard let endpoint = defaults.string(forKey: ProviderSettings.endpointKey),
               let model = defaults.string(forKey: ProviderSettings.modelKey) else {

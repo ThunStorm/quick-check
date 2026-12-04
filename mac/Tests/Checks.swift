@@ -267,6 +267,13 @@ enum Checks {
         )
         try check(korean == "기차는 내일 아침에 출발합니다.", "Translation with two configured non-Chinese languages")
 
+        let longProvider = try ProviderSettings(baseURL: arguments[2] + "/v1", model: "long", apiKey: "test-only")
+        let longResult = try await TranslationClient.translate(
+            TranslationInput(source: String(repeating: "长文本", count: 3000), direction: zhEn, tone: .original),
+            using: longProvider
+        )
+        try check(longResult == "Whatever works for you.", "Translation sends text longer than 8000 characters")
+
         for (model, expected) in [("limit", "请求太频繁"), ("unauthorized", "服务拒绝"), ("empty", "可用的译文"),
                                   ("redirect", "HTTP 302")] {
             let failure = try ProviderSettings(baseURL: arguments[2] + "/v1", model: model, apiKey: "test-only")
