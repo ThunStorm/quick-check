@@ -1,5 +1,6 @@
 import AppKit
 import OSLog
+import ServiceManagement
 
 @MainActor
 private final class QuickCheckApp: NSObject, NSApplicationDelegate {
@@ -9,9 +10,24 @@ private final class QuickCheckApp: NSObject, NSApplicationDelegate {
     private var pendingStatusSearch: Task<Void, Never>?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        registerLoginItem()
         installMenu()
         installStatusItem()
         showSearch()
+    }
+
+    private func registerLoginItem() {
+        let key = "loginItem.registered"
+        guard Bundle.main.bundleURL.standardizedFileURL.path == "/Applications/Quick Check.app" else { return }
+        do {
+            if !UserDefaults.standard.bool(forKey: key) {
+                try SMAppService.mainApp.register()
+                UserDefaults.standard.set(true, forKey: key)
+            }
+            logger.notice("Login item status: \(SMAppService.mainApp.status.rawValue)")
+        } catch {
+            logger.error("Login item registration failed: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     private func installStatusItem() {
