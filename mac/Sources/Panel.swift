@@ -53,7 +53,18 @@ private final class QueryTextView: NSTextView {
 @MainActor
 final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
     private enum TranslationEngine {
-        case local, ai
+        case local, aiTranslation, aiReply
+    }
+
+    private enum AIAction {
+        case translate(Tone), reply
+
+        var engine: TranslationEngine {
+            switch self {
+            case .translate: .aiTranslation
+            case .reply: .aiReply
+            }
+        }
     }
 
     private let logger = Logger(subsystem: "com.thunstorm.quickcheck", category: "MenuBar")
@@ -84,6 +95,7 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
     private let copyButton = NSButton(title: "复制", target: nil, action: nil)
     private let retryButton = NSButton(title: "重试", target: nil, action: nil)
     private let aiButton = NSButton(title: "AI 翻译", target: nil, action: nil)
+    private let replyButton = NSButton(title: "AI 回复", target: nil, action: nil)
     private let toneMenu = NSPopUpButton()
     private let footer = NSStackView()
     private let sourceCount = NSTextField(labelWithString: "")
@@ -102,7 +114,7 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
     private var outputEngine: TranslationEngine?
     private var displayedTone = Tone.original
     private var pendingEngine: TranslationEngine?
-    private var failedTone: Tone?
+    private var failedAction: AIAction?
     private var errorMessage: String?
     private var liveTranslationTask: Task<Void, Never>?
     private var request: Task<Void, Never>?
@@ -237,12 +249,14 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         aiButton.target = self
         aiButton.action = #selector(translateWithAI)
         aiButton.toolTip = "用已配置的 AI 接口重新翻译原文"
+        replyButton.target = self
+        replyButton.action = #selector(draftReply)
         toneMenu.target = self
         toneMenu.action = #selector(changeTone)
         toneMenu.setAccessibilityLabel("语气")
         toneMenu.addItems(withTitles: Tone.allCases.map(\.rawValue))
         toneMenu.controlSize = .small
-        for button in [retryButton, copyButton, aiButton] {
+        for button in [retryButton, copyButton, aiButton, replyButton] {
             button.bezelStyle = .accessoryBarAction
             button.controlSize = .small
         }
@@ -250,8 +264,7 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         footer.orientation = .horizontal
         footer.alignment = .centerY
         footer.spacing = 6
-        aiButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-        [directionLabel, info, retryButton, toneMenu, copyButton, aiButton].forEach(footer.addArrangedSubview)
+        [retryButton, toneMenu, copyButton, aiButton, replyButton].forEach(footer.addArrangedSubview)
         for label in [sourceCount, resultCount] {
             label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
             label.textColor = .secondaryLabelColor
@@ -259,7 +272,8 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
             label.lineBreakMode = .byTruncatingMiddle
             label.toolTip = "字符数，不含空白"
         }
-        [language, settings, inputScroll, placeholder, divider, resultScroll, footer, sourceCount, resultCount].forEach(surface.addSubview)
+        [language, settings, inputScroll, placeholder, divider, resultScroll, footer, directionLabel, info,
+         sourceCount, resultCount].forEach(surface.addSubview)
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(updateSurface), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
             object: nil
@@ -421,7 +435,7 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         localAttemptFromEnter = allowDownload
         let current = generation
         pendingEngine = .local
-        failedTone = nil
+        failedAction = nil
         errorMessage = nil
         if let converted = direction.convertChineseScript(source) {
             finishLocalTranslation(.success(converted), generation: current)
@@ -489,7 +503,7 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
                 if enterFailures >= 3 {
                     enterFailures = 0
                     localAttemptFromEnter = false
-                    generate(.original)
+                    generate(.translate(.original))
                     return
                 }
             }
@@ -513,7 +527,7 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         cancelTranslation()
         enterFailures = 0
         localAttemptFromEnter = false
-        failedTone = nil
+        failedAction = nil
         errorMessage = nil
         output = nil
         outputEngine = nil
@@ -536,13 +550,17 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         let index = toneMenu.indexOfSelectedItem
         guard Tone.allCases.indices.contains(index) else { return }
         let tone = Tone.allCases[index]
-        guard tone != displayedTone || failedTone != nil else { return }
-        generate(tone)
+        guard tone != displayedTone || failedAction != nil else { return }
+        generate(.translate(tone))
     }
 
-    @objc private func retry() { generate(failedTone ?? .original) }
+    @objc private func retry() {
+        if let failedAction { generate(failedAction) }
+    }
 
-    @objc private func translateWithAI() { generate(.original) }
+    @objc private func translateWithAI() { generate(.translate(.original)) }
+
+    @objc private func draftReply() { generate(.reply) }
 
     @objc private func copyResult() {
         let text = output ?? dictionaryResult.plainText
@@ -553,11 +571,25 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         info.toolTip = "已复制"
     }
 
-    private func generate(_ tone: Tone) {
-        guard let direction, !direction.isAlreadyInTarget, !source.isEmpty, pendingEngine == nil else { return }
+    private func generate(_ action: AIAction) {
+        guard let direction, !source.isEmpty, !input.isComposing, !presentingSystemUI else { return }
+        switch action {
+        case .translate:
+            guard !direction.isAlreadyInTarget, pendingEngine == nil else { return }
+        case .reply:
+            guard pendingEngine == nil || pendingEngine == .local else { return }
+            if pendingEngine == .local {
+                cancelTranslation()
+                localAttemptFromEnter = false
+            }
+        }
         cancelScheduledLiveTranslation()
         let text = source
+        let reply = ReplyInput(request: text, selectedLanguage: session.selectedTarget,
+                               defaultLanguage: session.settings.defaultSecond)
+        let current = generation
         let defaults = UserDefaults.standard
+        failedAction = action
         guard let endpoint = defaults.string(forKey: ProviderSettings.endpointKey),
               let model = defaults.string(forKey: ProviderSettings.modelKey) else {
             errorMessage = TranslationError.notConfigured.localizedDescription
@@ -572,29 +604,36 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
             provider = try ProviderSettings(baseURL: endpoint, model: model,
                                             apiKey: APIKeyStore.read(for: url, allowInteraction: true))
         } catch {
+            guard current == generation else { return }
             errorMessage = error.localizedDescription
             render()
             return
         }
 
-        let input = TranslationInput(source: text, direction: direction, tone: tone)
-        let current = generation
-        pendingEngine = .ai
-        failedTone = nil
+        guard current == generation else { return }
+        pendingEngine = action.engine
+        failedAction = nil
         errorMessage = nil
         render()
         request = Task { [weak self] in
             do {
-                let translated = try await TranslationClient.translate(input, using: provider)
+                let result: String
+                switch action {
+                case .translate(let tone):
+                    let input = TranslationInput(source: text, direction: direction, tone: tone)
+                    result = try await TranslationClient.translate(input, using: provider)
+                case .reply:
+                    result = try await TranslationClient.draftReply(reply, using: provider)
+                }
                 guard let self, !Task.isCancelled, current == self.generation else { return }
-                self.output = translated
-                self.outputEngine = .ai
-                self.displayedTone = tone
+                self.output = result
+                self.outputEngine = action.engine
+                if case .translate(let tone) = action { self.displayedTone = tone }
             } catch {
                 guard let self, !Task.isCancelled, current == self.generation else { return }
-                self.failedTone = tone
+                self.failedAction = action
                 if (error as? URLError)?.code == .timedOut {
-                    self.errorMessage = "翻译超时，请重试。"
+                    self.errorMessage = action.engine == .aiReply ? "生成回复超时，请重试。" : "翻译超时，请重试。"
                 } else {
                     self.errorMessage = (error as? TranslationError)?.localizedDescription ?? "连接失败，请检查网络或接口地址。"
                 }
@@ -616,19 +655,30 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
             item.state = (item.representedObject as? String) == (target?.rawValue ?? "") ? .on : .off
         }
         updatePlaceholder()
-        directionLabel.stringValue = direction?.label ?? ""
-        directionLabel.isHidden = direction == nil
-        retryButton.isHidden = failedTone == nil || pendingEngine != nil
+        let showingReply = (pendingEngine ?? failedAction?.engine ?? outputEngine) == .aiReply
+        directionLabel.stringValue = showingReply ? (target.map { "→ \($0.label)" } ?? "") : (direction?.label ?? "")
+        directionLabel.isHidden = directionLabel.stringValue.isEmpty
+        retryButton.isHidden = failedAction == nil || pendingEngine != nil
         aiButton.isHidden = direction == nil || alreadyInTarget
         aiButton.isEnabled = pendingEngine == nil
+        replyButton.isHidden = direction == nil
+        replyButton.isEnabled = pendingEngine == nil || (pendingEngine == .local && !presentingSystemUI)
+        replyButton.toolTip = target.map { "根据诉求用\($0.name)起草回复" }
+            ?? "按诉求指定的语言起草回复，默认\(session.settings.defaultSecond.name)"
         copyButton.isHidden = output == nil && !dictionaryResult.hasContent
-        toneMenu.isHidden = outputEngine != .ai || alreadyInTarget
+        toneMenu.isHidden = outputEngine != .aiTranslation || alreadyInTarget
         toneMenu.isEnabled = pendingEngine == nil
         toneMenu.selectItem(at: Tone.allCases.firstIndex(of: displayedTone) ?? 0)
         if let errorMessage {
             info.stringValue = errorMessage
         } else if let pendingEngine {
-            info.stringValue = pendingEngine == .local ? "本地翻译中…" : "AI 翻译中…"
+            switch pendingEngine {
+            case .local: info.stringValue = "本地翻译中…"
+            case .aiTranslation: info.stringValue = "AI 翻译中…"
+            case .aiReply: info.stringValue = "AI 回复生成中…"
+            }
+        } else if outputEngine == .aiReply {
+            info.stringValue = "AI 回复"
         } else if alreadyInTarget {
             info.stringValue = "已是目标语"
         } else if let outputEngine {
@@ -641,7 +691,8 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         let translationRows = dictionaryResult.displayRows
         let translated = output ?? (translationRows.isEmpty ? nil : translationRows.map(\.meaning).joined(separator: "\n"))
         sourceCount.stringValue = "原文 \(characterCount(source))"
-        resultCount.stringValue = "译文 \(translated.map(characterCount) ?? "—")"
+        let resultLabel = outputEngine == .aiReply ? "回复" : "译文"
+        resultCount.stringValue = "\(resultLabel) \(translated.map(characterCount) ?? "—")"
         info.toolTip = info.stringValue
         info.textColor = errorMessage == nil ? .secondaryLabelColor : .systemRed
 
@@ -668,7 +719,7 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
                 }
             }
         }
-        if !dictionaryResult.senses.isEmpty {
+        if outputEngine != .aiReply, !dictionaryResult.senses.isEmpty {
             let secondary: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.secondaryLabelColor
             ]
@@ -708,7 +759,7 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         let resultHeight = resultContent.length > 0 ? min(236, ceil(resultBounds.height) + 8) : 0
         let expanded = !source.isEmpty
         let inputTop: CGFloat = 14
-        let extraHeight: CGFloat = expanded ? 37 + (resultHeight > 0 ? resultHeight + 6 : 0) : 0
+        let extraHeight: CGFloat = expanded ? 61 + (resultHeight > 0 ? resultHeight + 6 : 0) : 0
         let height = inputTop + inputHeight + 14 + extraHeight
         let frameSize = NSSize(width: width + 2 * shadowMargin, height: height + 2 * shadowMargin)
 
@@ -736,12 +787,18 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         divider.isHidden = !expanded
         divider.frame = NSRect(x: padding, y: rowY - 9, width: contentWidth, height: 1)
         resultScroll.isHidden = resultHeight == 0
-        resultScroll.frame = NSRect(x: padding, y: 41, width: contentWidth, height: resultHeight)
+        resultScroll.frame = NSRect(x: padding, y: 65, width: contentWidth, height: resultHeight)
         resultScroll.hasVerticalScroller = resultHeight >= 236
         footer.isHidden = !expanded
+        let actionsWidth = footer.fittingSize.width
+        footer.frame = NSRect(x: width - padding - actionsWidth, y: 36, width: actionsWidth, height: 24)
         let countWidth: CGFloat = 76
-        footer.frame = NSRect(x: padding, y: 12, width: contentWidth - countWidth - 8, height: 24)
         let countX = width - padding - countWidth
+        let directionWidth = directionLabel.isHidden ? 0 : ceil(directionLabel.fittingSize.width) + 6
+        directionLabel.frame = NSRect(x: padding, y: 16, width: directionWidth, height: 16)
+        let infoX = padding + directionWidth
+        info.frame = NSRect(x: infoX, y: 16, width: countX - infoX - 8, height: 16)
+        info.isHidden = !expanded
         sourceCount.frame = NSRect(x: countX, y: 23, width: countWidth, height: 13)
         resultCount.frame = NSRect(x: countX, y: 10, width: countWidth, height: 13)
         sourceCount.isHidden = !expanded

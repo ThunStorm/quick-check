@@ -286,6 +286,24 @@ enum Checks {
                 try check(error.localizedDescription.contains(expected), "Provider failure for \(model)")
             }
         }
-        print("PASS · offline dictionary, language detection and expiry, translation, tone, provider failures")
+        let refund = "帮我写英文邮件催促退款。\n订单 QC-408，金额 89.50 欧元。"
+        let automatic = ReplyInput(request: refund, selectedLanguage: nil, defaultLanguage: .english)
+        let japanese = ReplyInput(request: refund, selectedLanguage: .japanese, defaultLanguage: .english)
+        let replyBase = arguments[2] + "/v1"
+        let automaticProvider = try ProviderSettings(baseURL: replyBase, model: "reply-automatic", apiKey: "test-only")
+        let selectedProvider = try ProviderSettings(baseURL: replyBase, model: "reply-selected", apiKey: "test-only")
+        let automaticDraft = try await TranslationClient.draftReply(automatic, using: automaticProvider)
+        let selectedDraft = try await TranslationClient.draftReply(japanese, using: selectedProvider)
+        try check(automaticDraft == "Subject: Refund follow-up for order QC-408\nCould you confirm the status of my EUR 89.50 refund?",
+                  "Draft reply returns the complete message")
+        try check(selectedDraft == "件名：注文 QC-408 の返金について\n89.50ユーロの返金状況をお知らせいただけますか。",
+                  "Draft reply sends the explicitly selected language")
+        let emptyProvider = try ProviderSettings(baseURL: replyBase, model: "reply-empty", apiKey: "test-only")
+        do {
+            _ = try await TranslationClient.draftReply(automatic, using: emptyProvider)
+            throw CheckFailure(reason: "Expected an empty reply failure")
+        } catch TranslationError.emptyReply {}
+
+        print("PASS · offline dictionary, language detection and expiry, translation, tone, reply drafting, provider failures")
     }
 }
