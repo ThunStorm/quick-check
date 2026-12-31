@@ -53,7 +53,7 @@ private final class QueryTextView: NSTextView {
 @MainActor
 final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
     private enum TranslationEngine {
-        case local, aiTranslation, aiReply
+        case local, aiTranslation, aiReply, prompt
     }
 
     private enum AIAction {
@@ -96,6 +96,17 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
     private let retryButton = NSButton(title: "重试", target: nil, action: nil)
     private let aiButton = NSButton(title: "AI 翻译", target: nil, action: nil)
     private let replyButton = NSButton(title: "AI 回复", target: nil, action: nil)
+    private let optimizeButton = NSButton(title: "优化提示词", target: nil, action: nil)
+    private let referencesButton = NSButton(title:"参考 ···",target:nil,action:nil)
+    private let reeditButton = NSButton(title:"联网重译",target:nil,action:nil)
+    private let cancelButton = NSButton(title:"取消",target:nil,action:nil)
+    private let notice = NSTextField(wrappingLabelWithString:"")
+    private var promptSettings = PromptSettings.load()
+    private var onlineRoute: PromptRoute?
+    private var original = ""
+    private var promptResult: PromptOutput?
+    private var localResult: PromptOutput?
+    private var pinned = false
     private let toneMenu = NSPopUpButton()
     private let footer = NSStackView()
     private let sourceCount = NSTextField(labelWithString: "")
@@ -138,7 +149,7 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         let wasVisible = panel.isVisible
         if !wasVisible { previousApp = NSWorkspace.shared.frontmostApplication }
         anchorToStatusItem = anchoredToStatusItem
-        if session.touch() { refreshQuery() }
+        if session.touch() { refreshPreferences() }
         updateSurface()
         render()
         if !anchoredToStatusItem { NSApp.activate() }
@@ -157,6 +168,7 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
     private func dismiss(restoreFocus: Bool) {
         guard panel.isVisible else { return }
         cancelScheduledLiveTranslation()
+        // Visibility changes do not invalidate the prompt or its in-flight snapshot.
         if pendingEngine == .local { cancelTranslation() }
         for monitor in monitors { NSEvent.removeMonitor(monitor) }
         monitors.removeAll()
@@ -167,7 +179,7 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        guard !presentingSystemUI else { return }
+        guard !pinned, !presentingSystemUI else { return }
         if anchorToStatusItem && panel.isVisible {
             logger.notice("Search panel resigned key")
         }
@@ -177,7 +189,7 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
     private func installMonitors() {
         let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) {
             [weak self] event in
-            if let self, !self.presentingSystemUI, event.window !== self.statusButton?.window {
+            if let self, !self.pinned, !self.presentingSystemUI, event.window !== self.statusButton?.window {
                 let insidePanel = event.window === self.panel
                     && self.materialContainer.frame.contains(event.locationInWindow)
                 if !insidePanel { self.dismiss(restoreFocus: false) }
@@ -251,20 +263,49 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         aiButton.toolTip = "用已配置的 AI 接口重新翻译原文"
         replyButton.target = self
         replyButton.action = #selector(draftReply)
+        optimizeButton.target = self
+        optimizeButton.action = #selector(optimize)
+        referencesButton.target = self
+        referencesButton.action = #selector(references)
+        reeditButton.target = self
+        reeditButton.action = #selector(reedit)
+        cancelButton.target = self
+        cancelButton.action = #selector(stopEdit)
+        notice.font = .systemFont(ofSize:11)
+        notice.textColor = .secondaryLabelColor
         toneMenu.target = self
         toneMenu.action = #selector(changeTone)
         toneMenu.setAccessibilityLabel("语气")
         toneMenu.addItems(withTitles: Tone.allCases.map(\.rawValue))
         toneMenu.controlSize = .small
-        for button in [retryButton, copyButton, aiButton, replyButton] {
-            button.bezelStyle = .accessoryBarAction
+        for (button, symbol) in [(copyButton, "doc.on.doc"), (aiButton, "translate"),
+                                 (replyButton, "text.bubble.fill"), (optimizeButton, "wand.and.stars")] {
+            let name = button.title
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: name)
+                ?? NSImage(systemSymbolName: "globe", accessibilityDescription: name)
+            button.imagePosition = .imageOnly
+            button.setAccessibilityLabel(name)
+            button.toolTip = name
+            button.bezelStyle = .circular
             button.controlSize = .small
+            button.isBordered = false
+            if button !== copyButton {
+                button.wantsLayer = true
+                button.layer?.cornerRadius = 14
+                button.layer?.backgroundColor = NSColor.systemGray.withAlphaComponent(0.14).cgColor
+                button.image = button.image?.withSymbolConfiguration(.init(pointSize: 14, weight: .medium))
+            }
         }
-
+        retryButton.bezelStyle = .accessoryBarAction
+        retryButton.controlSize = .small
         footer.orientation = .horizontal
         footer.alignment = .centerY
         footer.spacing = 6
-        [retryButton, toneMenu, copyButton, aiButton, replyButton].forEach(footer.addArrangedSubview)
+        for b in [referencesButton, reeditButton, cancelButton] {
+            b.controlSize = .small
+            b.bezelStyle = .accessoryBarAction
+        }
+        [referencesButton, reeditButton, cancelButton, retryButton, toneMenu].forEach(footer.addArrangedSubview)
         for label in [sourceCount, resultCount] {
             label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
             label.textColor = .secondaryLabelColor
@@ -273,7 +314,7 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
             label.toolTip = "字符数，不含空白"
         }
         [language, settings, inputScroll, placeholder, divider, resultScroll, footer, directionLabel, info,
-         sourceCount, resultCount].forEach(surface.addSubview)
+         notice, copyButton, aiButton, replyButton, optimizeButton, sourceCount, resultCount].forEach(surface.addSubview)
         NSWorkspace.shared.notificationCenter.addObserver(
             self, selector: #selector(updateSurface), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
             object: nil
@@ -351,9 +392,10 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         updatePlaceholder()
         guard !input.isComposing else {
             cancelScheduledLiveTranslation()
+            if pendingEngine == .prompt { stopEdit() }
             return
         }
-        if source != lastQueriedText {
+        if source != lastQueriedText || (promptResult != nil && original != input.string) {
             session.touch()
             refreshQuery()
         }
@@ -403,9 +445,9 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         let target = Language(rawValue: code)
         guard target != session.selectedTarget else { return }
         session.select(target)
-        refreshQuery()
+        refreshPreferences()
         panel.makeFirstResponder(input)
-        submitLocalQuery(allowDownload: false)
+        if promptResult == nil { submitLocalQuery(allowDownload: false) }
     }
 
     private var canSubmitLocalQuery: Bool {
@@ -415,7 +457,7 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
 
     private func scheduleLiveTranslation() {
         guard session.settings.liveTranslation, panel.isVisible, canSubmitLocalQuery,
-              liveTranslationTask == nil, output == nil, errorMessage == nil else { return }
+              promptResult == nil, liveTranslationTask == nil, output == nil, errorMessage == nil else { return }
         liveTranslationTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled, let self else { return }
@@ -492,6 +534,7 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         switch result {
         case .success(let text):
             enterFailures = 0
+            clearPrompt()
             output = text
             outputEngine = .local
             displayedTone = .original
@@ -523,8 +566,19 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         localTranslationHost = nil
     }
 
+    private func refreshPreferences() {
+        guard pendingEngine == .prompt || promptResult != nil else { refreshQuery(); return }
+        // Update translation metadata without discarding an independent prompt result.
+        direction = session.direction(for:source, dictionary:dictionary)
+        if let direction {
+            dictionaryResult = dictionary.search(source, direction:direction, settings:dictionarySettings)
+        }
+        render()
+    }
+
     private func refreshQuery() {
         cancelTranslation()
+        clearPrompt()
         enterFailures = 0
         localAttemptFromEnter = false
         failedAction = nil
@@ -562,13 +616,105 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
 
     @objc private func draftReply() { generate(.reply) }
 
-    @objc private func copyResult() {
-        let text = output ?? dictionaryResult.plainText
+    @objc private func copyResult() { copy(to:.general) }
+
+    private func copy(to pasteboard: NSPasteboard) {
+        let text = promptResult?.body ?? output ?? dictionaryResult.plainText
         guard !text.isEmpty else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
         info.stringValue = "已复制"
         info.toolTip = "已复制"
+    }
+
+    private func clearPrompt() {
+        original = ""
+        promptResult = nil
+        localResult = nil
+    }
+
+    private func modal<T>(_ body: () -> T) -> T {
+        presentingSystemUI = true
+        defer {
+            presentingSystemUI = false
+            if panel.isVisible { panel.makeKeyAndOrderFront(nil); panel.makeFirstResponder(input) }
+        }
+        NSApp.activate()
+        return body()
+    }
+
+    @objc private func toggleMode() {
+        if onlineRoute != nil { onlineRoute = nil }
+        else {
+            promptSettings = PromptSettings.load()
+            let route = promptSettings.route
+            if modal({ PromptPreferences.confirm(route, settings:promptSettings) }) { onlineRoute = route }
+        }
+        render()
+    }
+
+    @objc private func configurePrompt() {
+        let saved = modal { PromptPreferences.show(promptSettings,online:onlineRoute != nil) }
+        refreshProviderRoute()
+        guard let (settings,online) = saved else { render(); return }
+        promptSettings = settings
+        onlineRoute = nil
+        if online { toggleMode() }
+        render()
+    }
+
+    @objc private func optimize() { submitPrompt(onlineRoute) }
+    @objc private func reedit() {
+        guard original == input.string, localResult != nil else { return }
+        let once = PromptSettings.load()
+        let route = once.route
+        if modal({ PromptPreferences.confirm(route, settings:once) }), let route { submitPrompt(route, override:once) }
+    }
+
+    @objc private func stopEdit() {
+        guard pendingEngine == .prompt else { return }
+        cancelTranslation()
+        render()
+        info.stringValue = "已取消"
+    }
+
+    @objc private func references() {
+        guard let result = promptResult else { return }
+        let content = PromptPreferences.references(result,raw:original,previous:localResult)
+        modal { PromptPreferences.showText(content) }
+    }
+
+    private func submitPrompt(_ route: PromptRoute?, override: PromptSettings? = nil) {
+        guard !input.isComposing, !source.isEmpty, !presentingSystemUI,
+              pendingEngine == nil || pendingEngine == .local else { return }
+        cancelTranslation()
+        failedAction = nil
+        errorMessage = nil
+        enterFailures = 0
+        let raw = input.string
+        let previous = original == raw ? localResult : nil
+        let settings = override ?? promptSettings
+        let current = generation
+        pendingEngine = .prompt
+        render()
+        request = Task { [weak self] in
+            do {
+                let answer = try await PromptEditor.run(raw,settings:settings,route:route,previous:previous)
+                guard let self, !Task.isCancelled, current == self.generation, self.input.string == raw else { return }
+                self.original = raw
+                self.output = answer.body
+                self.outputEngine = .prompt
+                self.promptResult = answer
+                if answer.local == true { self.localResult = answer }
+            } catch {
+                guard let self, !Task.isCancelled, current == self.generation else { return }
+                self.errorMessage = "无法整理，请检查资料设置。"
+            }
+            guard let self, current == self.generation else { return }
+            self.request = nil
+            self.pendingEngine = nil
+            self.render()
+        }
     }
 
     private func generate(_ action: AIAction) {
@@ -626,6 +772,7 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
                     result = try await TranslationClient.draftReply(reply, using: provider)
                 }
                 guard let self, !Task.isCancelled, current == self.generation else { return }
+                self.clearPrompt()
                 self.output = result
                 self.outputEngine = action.engine
                 if case .translate(let tone) = action { self.displayedTone = tone }
@@ -657,15 +804,35 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         updatePlaceholder()
         let showingReply = (pendingEngine ?? failedAction?.engine ?? outputEngine) == .aiReply
         directionLabel.stringValue = showingReply ? (target.map { "→ \($0.label)" } ?? "") : (direction?.label ?? "")
-        directionLabel.isHidden = directionLabel.stringValue.isEmpty
+        let editing = pendingEngine == .prompt
+        let edited = promptResult != nil
+        directionLabel.isHidden = directionLabel.stringValue.isEmpty || edited || editing
+        optimizeButton.toolTip = "优化提示词 · " + (onlineRoute?.name ?? "本地")
+        referencesButton.isHidden = !edited || editing
+        reeditButton.isHidden = localResult == nil || pendingEngine != nil || original != input.string
+        cancelButton.isHidden = !editing
+        referencesButton.title = promptResult?.keep == true || promptResult?.question != nil ? "原话" : "参考 ···"
+        notice.stringValue = ""
+        if let answer = promptResult, !editing {
+            var lines: [String] = []
+            if answer.failed == true { lines.append(answer.status ?? "联网失败") }
+            if let q = answer.question { lines.append(q) }
+            if promptSettings.suggestOnline != false && answer.local == true && answer.draft == true && answer.keep != true && answer.question == nil && promptSettings.route != nil {
+                lines.append("本次按本地规则整理。想进一步优化，可以使用联网翻译。")
+            }
+            notice.stringValue = lines.joined(separator:"\n")
+        }
+        notice.isHidden = notice.stringValue.isEmpty
         retryButton.isHidden = failedAction == nil || pendingEngine != nil
-        aiButton.isHidden = direction == nil || alreadyInTarget
-        aiButton.isEnabled = pendingEngine == nil
+        aiButton.isHidden = direction == nil
+        aiButton.isEnabled = pendingEngine == nil && !alreadyInTarget
         replyButton.isHidden = direction == nil
+        optimizeButton.isHidden = source.isEmpty
+        optimizeButton.isEnabled = !input.isComposing && (pendingEngine == nil || pendingEngine == .local)
         replyButton.isEnabled = pendingEngine == nil || (pendingEngine == .local && !presentingSystemUI)
         replyButton.toolTip = target.map { "根据诉求用\($0.name)起草回复" }
             ?? "按诉求指定的语言起草回复，默认\(session.settings.defaultSecond.name)"
-        copyButton.isHidden = output == nil && !dictionaryResult.hasContent
+        copyButton.isHidden = edited ? promptResult?.body.isEmpty != false : output == nil && !dictionaryResult.hasContent
         toneMenu.isHidden = outputEngine != .aiTranslation || alreadyInTarget
         toneMenu.isEnabled = pendingEngine == nil
         toneMenu.selectItem(at: Tone.allCases.firstIndex(of: displayedTone) ?? 0)
@@ -676,7 +843,12 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
             case .local: info.stringValue = "本地翻译中…"
             case .aiTranslation: info.stringValue = "AI 翻译中…"
             case .aiReply: info.stringValue = "AI 回复生成中…"
+            case .prompt: info.stringValue = "正在优化提示词…"
             }
+        } else if edited {
+            let current = promptResult
+            info.stringValue = current?.local == false ? "联网优化" :
+                current?.failed == true ? "本地结果" : (current?.status ?? "本地优化")
         } else if outputEngine == .aiReply {
             info.stringValue = "AI 回复"
         } else if alreadyInTarget {
@@ -691,9 +863,9 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         let translationRows = dictionaryResult.displayRows
         let translated = output ?? (translationRows.isEmpty ? nil : translationRows.map(\.meaning).joined(separator: "\n"))
         sourceCount.stringValue = "原文 \(characterCount(source))"
-        let resultLabel = outputEngine == .aiReply ? "回复" : "译文"
+        let resultLabel = edited ? "提示词" : outputEngine == .aiReply ? "回复" : "译文"
         resultCount.stringValue = "\(resultLabel) \(translated.map(characterCount) ?? "—")"
-        info.toolTip = info.stringValue
+        info.toolTip = edited && !editing ? promptResult?.status : info.stringValue
         info.textColor = errorMessage == nil ? .secondaryLabelColor : .systemRed
 
         let content = NSMutableAttributedString()
@@ -719,7 +891,7 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
                 }
             }
         }
-        if outputEngine != .aiReply, !dictionaryResult.senses.isEmpty {
+        if !edited, outputEngine != .aiReply, !dictionaryResult.senses.isEmpty {
             let secondary: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.secondaryLabelColor
             ]
@@ -755,11 +927,16 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
             attributes: [.font: input.font ?? NSFont.systemFont(ofSize: 15)]
         )
         let inputHeight = max(24, min(94, ceil(inputBounds.height) + 6))
-        let resultBounds = resultContent.boundingRect(with: NSSize(width: contentWidth, height: 400), options: options)
-        let resultHeight = resultContent.length > 0 ? min(236, ceil(resultBounds.height) + 8) : 0
+        let resultWidth = contentWidth - 34
+        let resultBounds = resultContent.boundingRect(with: NSSize(width: resultWidth, height: 400), options: options)
+        let resultHeight = resultContent.length > 0 ? max(28, min(236, ceil(resultBounds.height) + 8)) : 0
         let expanded = !source.isEmpty
         let inputTop: CGFloat = 14
-        let extraHeight: CGFloat = expanded ? 61 + (resultHeight > 0 ? resultHeight + 6 : 0) : 0
+        let noticeHeight: CGFloat = notice.isHidden ? 0 : min(140, ceil(notice.sizeThatFits(NSSize(width:contentWidth,height:140)).height)) + 5
+        notice.toolTip = notice.stringValue
+        let hasActions = [referencesButton,reeditButton,cancelButton,retryButton,toneMenu].contains { !$0.isHidden }
+        let bottom: CGFloat = hasActions ? 65 : 44
+        let extraHeight: CGFloat = expanded ? bottom - 4 + noticeHeight + (resultHeight > 0 ? resultHeight + 6 : 0) : 0
         let height = inputTop + inputHeight + 14 + extraHeight
         let frameSize = NSSize(width: width + 2 * shadowMargin, height: height + 2 * shadowMargin)
 
@@ -787,17 +964,24 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         divider.isHidden = !expanded
         divider.frame = NSRect(x: padding, y: rowY - 9, width: contentWidth, height: 1)
         resultScroll.isHidden = resultHeight == 0
-        resultScroll.frame = NSRect(x: padding, y: 65, width: contentWidth, height: resultHeight)
+        notice.frame = NSRect(x:padding,y:bottom,width:contentWidth,height:noticeHeight)
+        resultScroll.frame = NSRect(x: padding, y: bottom + noticeHeight, width: resultWidth, height: resultHeight)
+        copyButton.frame = NSRect(x: width - padding - 26, y: resultScroll.frame.maxY - 26, width: 26, height: 26)
         resultScroll.hasVerticalScroller = resultHeight >= 236
-        footer.isHidden = !expanded
+        footer.isHidden = !expanded || !hasActions
         let actionsWidth = footer.fittingSize.width
-        footer.frame = NSRect(x: width - padding - actionsWidth, y: 36, width: actionsWidth, height: 24)
+        footer.frame = NSRect(x: padding, y: 38, width: actionsWidth, height: 24)
         let countWidth: CGFloat = 76
         let countX = width - padding - countWidth
+        var actionX = countX
+        for button in [optimizeButton, replyButton, aiButton] where !button.isHidden {
+            actionX -= 34
+            button.frame = NSRect(x: actionX, y: 9, width: 28, height: 28)
+        }
         let directionWidth = directionLabel.isHidden ? 0 : ceil(directionLabel.fittingSize.width) + 6
         directionLabel.frame = NSRect(x: padding, y: 16, width: directionWidth, height: 16)
         let infoX = padding + directionWidth
-        info.frame = NSRect(x: infoX, y: 16, width: countX - infoX - 8, height: 16)
+        info.frame = NSRect(x: infoX, y: 16, width: max(0, actionX - infoX - 6), height: 16)
         info.isHidden = !expanded
         sourceCount.frame = NSRect(x: countX, y: 23, width: countWidth, height: 13)
         resultCount.frame = NSRect(x: countX, y: 10, width: countWidth, height: 13)
@@ -827,6 +1011,8 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         CATransaction.commit()
     }
 
+    @objc private func togglePin() { pinned.toggle() }
+
     @objc private func showMenu(_ sender: NSButton) {
         let menu = NSMenu()
         let languages = menu.addItem(withTitle: "语言设置…", action: #selector(showLanguageSettings), keyEquivalent: "")
@@ -835,6 +1021,18 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         dictionaries.target = self
         let preferences = menu.addItem(withTitle: "翻译接口…", action: #selector(showSettings), keyEquivalent: "")
         preferences.target = self
+        let models = menu.addItem(withTitle: "切换联网模型…", action: #selector(switchModel), keyEquivalent: "")
+        models.target = self
+        menu.addItem(.separator())
+        let mode = menu.addItem(withTitle:"提示词使用联网优化",action:#selector(toggleMode),keyEquivalent:"")
+        mode.target = self
+        mode.state = onlineRoute == nil ? .off : .on
+        let prompt = menu.addItem(withTitle:"提示词优化…",action:#selector(configurePrompt),keyEquivalent:"")
+        prompt.target = self
+        menu.addItem(.separator())
+        let pin = menu.addItem(withTitle:"保持置顶",action:#selector(togglePin),keyEquivalent:"")
+        pin.target = self
+        pin.state = pinned ? .on : .off
         menu.addItem(.separator())
         let quit = menu.addItem(withTitle: "退出 Quick Check", action: #selector(NSApplication.terminate(_:)),
                                 keyEquivalent: "q")
@@ -842,12 +1040,25 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: sender)
     }
 
-    @objc private func showSettings() {
+    @objc private func switchModel() { providerPreferences(modelsOnly: true) }
+
+    @objc private func showSettings() { providerPreferences(modelsOnly: false) }
+
+    private func providerPreferences(modelsOnly: Bool) {
         let anchored = anchorToStatusItem
         dismiss(restoreFocus: false)
         NSApp.activate()
-        ProviderPreferences().show()
+        ProviderPreferences().show(modelsOnly: modelsOnly)
+        refreshProviderRoute()
         show(anchoredToStatusItem: anchored)
+    }
+
+    private func refreshProviderRoute() {
+        if case let .api(_,_,endpoint) = onlineRoute {
+            let refreshed = promptSettings.route
+            if case let .api(_,_,newEndpoint) = refreshed, newEndpoint == endpoint { onlineRoute = refreshed }
+            else { onlineRoute = nil }
+        }
     }
 
     @objc private func showDictionarySettings() {
@@ -857,7 +1068,7 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
         if let saved = DictionaryPreferences.show(dictionarySettings), saved != dictionarySettings {
             saved.save()
             dictionarySettings = saved
-            refreshQuery()
+            refreshPreferences()
         }
         show(anchoredToStatusItem: anchored)
     }
@@ -873,7 +1084,7 @@ final class PanelController: NSObject, NSTextViewDelegate, NSWindowDelegate {
             } else {
                 session = LookupSession(settings: saved)
                 installLanguageMenu()
-                refreshQuery()
+                refreshPreferences()
             }
         }
         show(anchoredToStatusItem: anchored)

@@ -27,8 +27,14 @@ mounted=true
 
 app="$mount/Quick Check.app"
 /usr/bin/codesign --verify --strict "$app"
-xcrun lipo "$app/Contents/MacOS/QuickCheck" -verify_arch arm64 x86_64
+for arch in arm64 x86_64; do
+    xcrun lipo "$app/Contents/MacOS/QuickCheck" -verify_arch "$arch"
+done
 test "$(readlink "$mount/Applications")" = /Applications
+for resource in editor.js methods.json sources.json intent.txt improvement.txt online.txt; do
+    cmp "../shared/optimizer/$resource" "$app/Contents/Resources/optimizer/$resource"
+done
+cmp Resources/mlx_worker.py "$app/Contents/Resources/mlx_worker.py"
 for dictionary in dictionary wordnet; do
     test "$(/usr/bin/sqlite3 -readonly "$app/Contents/Resources/$dictionary.sqlite3" 'PRAGMA quick_check;')" = ok
 done

@@ -3,15 +3,17 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 install=false
+use_built=false
 architectures=("$(uname -m)")
 case "${1:-}" in
     "") ;;
     --install) install=true ;;
+    --install-built) install=true; use_built=true ;;
     --universal) architectures=(arm64 x86_64) ;;
-    *) echo "Usage: $0 [--install | --universal]" >&2; exit 2 ;;
+    *) echo "Usage: $0 [--install | --install-built | --universal]" >&2; exit 2 ;;
 esac
 if (( $# > 1 )); then
-    echo "Usage: $0 [--install | --universal]" >&2
+    echo "Usage: $0 [--install | --install-built | --universal]" >&2
     exit 2
 fi
 
@@ -64,33 +66,42 @@ SWIFT
 }
 
 app="$staging/Quick Check.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp Resources/Info.plist "$app/Contents/Info.plist"
-iconset="$staging/AppIcon.iconset"
-mkdir "$iconset"
-for size in 16 32 128 256 512; do
-    /usr/bin/sips -z "$size" "$size" Resources/AppIcon.png \
-        --out "$iconset/icon_${size}x${size}.png" >/dev/null
-    /usr/bin/sips -z "$((size * 2))" "$((size * 2))" Resources/AppIcon.png \
-        --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
-done
-/usr/bin/iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
-cp Resources/MenuBarIcon.png "$app/Contents/Resources/"
-gzip -dc Resources/dictionary.sqlite3.gz > "$app/Contents/Resources/dictionary.sqlite3"
-gzip -dc Resources/wordnet.sqlite3.gz > "$app/Contents/Resources/wordnet.sqlite3"
-cp Resources/DICTIONARY_LICENSE.md Resources/WORDNET_PRINCETON_LICENSE.txt "$app/Contents/Resources/"
-executables=()
-for architecture in "${architectures[@]}"; do
-    executable="$staging/QuickCheck-$architecture"
-    xcrun swiftc -O -target "$architecture-apple-macosx15.0" -sdk "$sdk" Sources/*.swift -o "$executable"
-    executables+=("$executable")
-done
-if (( ${#executables[@]} == 1 )); then
-    mv "${executables[0]}" "$app/Contents/MacOS/QuickCheck"
+if $use_built; then
+    ditto "dist/Quick Check.app" "$app"
+    cmp Resources/Info.plist "$app/Contents/Info.plist"
+    xcrun lipo "$app/Contents/MacOS/QuickCheck" -verify_arch "$(uname -m)"
 else
-    xcrun lipo -create "${executables[@]}" -output "$app/Contents/MacOS/QuickCheck"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+    cp Resources/Info.plist "$app/Contents/Info.plist"
+    iconset="$staging/AppIcon.iconset"
+    mkdir "$iconset"
+    for size in 16 32 128 256 512; do
+        /usr/bin/sips -z "$size" "$size" Resources/AppIcon.png \
+            --out "$iconset/icon_${size}x${size}.png" >/dev/null
+        /usr/bin/sips -z "$((size * 2))" "$((size * 2))" Resources/AppIcon.png \
+            --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+    done
+    /usr/bin/iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
+    cp Resources/MenuBarIcon.png "$app/Contents/Resources/"
+    mkdir "$app/Contents/Resources/optimizer"
+    cp ../shared/optimizer/{editor.js,methods.json,sources.json,intent.txt,improvement.txt,online.txt} "$app/Contents/Resources/optimizer/"
+    cp Resources/mlx_worker.py "$app/Contents/Resources/"
+    gzip -dc Resources/dictionary.sqlite3.gz > "$app/Contents/Resources/dictionary.sqlite3"
+    gzip -dc Resources/wordnet.sqlite3.gz > "$app/Contents/Resources/wordnet.sqlite3"
+    cp Resources/DICTIONARY_LICENSE.md Resources/WORDNET_PRINCETON_LICENSE.txt "$app/Contents/Resources/"
+    executables=()
+    for architecture in "${architectures[@]}"; do
+        executable="$staging/QuickCheck-$architecture"
+        xcrun swiftc -O -target "$architecture-apple-macosx15.0" -sdk "$sdk" Sources/*.swift -o "$executable"
+        executables+=("$executable")
+    done
+    if (( ${#executables[@]} == 1 )); then
+        mv "${executables[0]}" "$app/Contents/MacOS/QuickCheck"
+    else
+        xcrun lipo -create "${executables[@]}" -output "$app/Contents/MacOS/QuickCheck"
+    fi
+    /usr/bin/codesign --force --sign "${QUICK_CHECK_SIGN_IDENTITY:--}" "$app"
 fi
-/usr/bin/codesign --force --sign "${QUICK_CHECK_SIGN_IDENTITY:--}" "$app"
 /usr/bin/codesign --verify --strict "$app"
 if $install; then
     bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")

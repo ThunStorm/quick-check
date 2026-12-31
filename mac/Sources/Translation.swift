@@ -148,6 +148,7 @@ enum TranslationError: LocalizedError {
         case .rateLimit: "请求太频繁，请稍后重试。"
         case .emptyResult: "服务没有返回可用的译文。"
         case .emptyReply: "服务没有返回可用的回复。"
+        case .http(404): "HTTP 404，请检查接口地址或在齿轮中切换联网模型。"
         case .http(let code): "AI 服务返回 HTTP \(code)。"
         case .keychain(let code): "无法访问钥匙串（\(code)）。"
         case .keychainAuthorizationRequired: "需要加载已保存的 API Key。"
@@ -248,7 +249,7 @@ enum APIKeyStore {
     }
 }
 
-private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+final class NoRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,

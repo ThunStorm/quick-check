@@ -13,8 +13,10 @@ final class ProviderPreferences: NSObject, NSTextFieldDelegate {
     private let modelList = NSButton(title: "获取模型", target: nil, action: nil)
     private var directoryTask: Task<Void, Never>?
     private var pendingLookup: UUID?
+    private let catalogStatus = NSTextField(labelWithString: "")
+    private var quickSwitch = false
 
-    func show() {
+    func show(modelsOnly: Bool = false) {
         let defaults = UserDefaults.standard
         endpoint.stringValue = defaults.string(forKey: ProviderSettings.endpointKey) ?? ""
         model.stringValue = defaults.string(forKey: ProviderSettings.modelKey) ?? ""
@@ -39,7 +41,14 @@ final class ProviderPreferences: NSObject, NSTextFieldDelegate {
         modelRow.orientation = .horizontal
         modelRow.alignment = .centerY
 
-        let form = NSGridView(views: [
+        quickSwitch = modelsOnly && !endpoint.stringValue.isEmpty
+        catalogStatus.font = .systemFont(ofSize: 11)
+        catalogStatus.textColor = .secondaryLabelColor
+        catalogStatus.stringValue = "只获取目录，不提交原文。"
+        let form = NSGridView(views: quickSwitch ? [
+            [NSTextField(labelWithString: "模型 ID"), modelRow],
+            [NSGridCell.emptyContentView, catalogStatus]
+        ] : [
             [NSTextField(labelWithString: "Base URL"), endpoint],
             [NSTextField(labelWithString: "模型 ID"), modelRow],
             [NSTextField(labelWithString: "API Key"), key],
@@ -48,18 +57,27 @@ final class ProviderPreferences: NSObject, NSTextFieldDelegate {
         form.columnSpacing = 12
         form.rowSpacing = 8
         form.column(at: 0).xPlacement = .trailing
-        form.column(at: 1).width = 300
+        form.column(at: 1).width = quickSwitch ? 368 : 300
         form.column(at: 1).xPlacement = .fill
 
         let alert = NSAlert()
-        alert.messageText = "翻译接口"
-        alert.informativeText = "可导入 LocalAiMux 的完整 JSON。API Key 可保存到钥匙串，也可仅在本次运行使用。"
+        alert.messageText = quickSwitch ? "切换联网模型" : "翻译接口"
+        alert.informativeText = quickSwitch
+            ? "从当前接口选择模型。保存后，AI 翻译、AI 回复和通过该接口进行的提示词优化共用所选模型，调用可能消耗额度。"
+            : "可导入 LocalAiMux 的完整 JSON。API Key 可保存到钥匙串，也可仅在本次运行使用。"
         alert.accessoryView = form
         form.frame.size = form.fittingSize
         alert.addButton(withTitle: "保存")
         alert.addButton(withTitle: "取消")
-        alert.addButton(withTitle: "导入 LocalAiMux JSON")
-        alert.window.initialFirstResponder = endpoint
+        if quickSwitch {
+            alert.window.initialFirstResponder = model
+            RunLoop.main.perform(inModes: [.modalPanel]) { [weak self] in
+                MainActor.assumeIsolated { self?.fetchModels() }
+            }
+        } else {
+            alert.addButton(withTitle: "导入 LocalAiMux JSON")
+            alert.window.initialFirstResponder = endpoint
+        }
 
         while true {
             let response = alert.runModal()
@@ -84,6 +102,12 @@ final class ProviderPreferences: NSObject, NSTextFieldDelegate {
             do {
                 let address = endpoint.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 let modelName = model.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if quickSwitch {
+                    guard !modelName.isEmpty, address == defaults.string(forKey: ProviderSettings.endpointKey)
+                    else { throw TranslationError.notConfigured }
+                    defaults.set(modelName, forKey: ProviderSettings.modelKey)
+                    return
+                }
                 let secret = storage == .remove ? "" : typedKey
                 let provider = !address.isEmpty || !modelName.isEmpty || !secret.isEmpty
                     ? try ProviderSettings(baseURL: address, model: modelName, apiKey: secret)
@@ -192,6 +216,10 @@ final class ProviderPreferences: NSObject, NSTextFieldDelegate {
             model.addItems(withObjectValues: ids)
             model.numberOfVisibleItems = min(ids.count, 10)
             modelList.title = "刷新模型"
+            let listed = ids.contains(model.stringValue)
+            catalogStatus.stringValue = listed ? "已获取 \(ids.count) 个模型，点下拉箭头切换。"
+                : "已获取 \(ids.count) 个模型，当前 ID 未列出。请从下拉列表中选择。"
+            catalogStatus.textColor = listed ? .secondaryLabelColor : .systemOrange
         }
     }
 }

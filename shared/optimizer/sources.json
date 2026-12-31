@@ -1,0 +1,107 @@
+{
+  "T18": {
+    "title": "脑中有画面却说不清时，换一组词",
+    "url": "https://x.com/poteto/status/2125029185379008573",
+    "summary": "她把重新描述问题和明确验收条件搭在一起。先找到能表达差别的说法，再决定要怎样检查。"
+  },
+  "T03": {
+    "title": "词汇能帮你说出想要的体验",
+    "url": "https://x.com/poteto/status/2128224903812006072",
+    "summary": "「感觉快」和「完成得快」可以指不同的东西。她列出感知延迟、乐观更新等词，提醒人们先识别想要的现象，才能提出精确要求。"
+  },
+  "A01": {
+    "title": "流程交给 AI 前，先把例外说清楚",
+    "url": "https://x.com/poteto/status/2123159537016533493",
+    "summary": "让 AI 接手预约，最容易漏掉的是熟手下意识做的判断。比如确认邮件已经发出，预约系统里却没有记录。要先约定用什么识别同一笔预约、记录冲突时以哪里为准、什么情况下必须交还给人。她建议先口述一遍日常操作，让 AI 逐个问清这些决定，再用真实案例检验理解。"
+  },
+  "T04": {
+    "title": "说完一大段，先让 AI 复述",
+    "url": "https://x.com/poteto/status/2104744961904394699",
+    "summary": "让接收任务的人换一种说法讲清目标，能暴露它把哪些背景误当成了要求。口述即使很散，也能用这一步核对。"
+  },
+  "T10": {
+    "title": "保留自己写作和思考的机会",
+    "url": "https://x.com/poteto/status/2109885001584292091",
+    "summary": "她把亲手写东西当作练习表达判断的方式。哪些词用得准确、哪些想法自己还没想清楚，都能在写作过程中暴露出来。"
+  },
+  "V04@14:46": {
+    "title": "The Rise Of AI Coworkers · 14:46",
+    "url": "https://www.youtube.com/watch?v=y1-9yeYLJUo&t=886s",
+    "summary": "节目讨论了多人协作中的困难。系统可能分不清谁在提议、谁能批准，也可能错把玩笑当成任务。"
+  },
+  "T01": {
+    "title": "把「快一点」改成一次大胆的实验",
+    "url": "https://x.com/poteto/status/2126754224843473374",
+    "summary": "给 AI 一个看起来很难达到的目标，可能迫使它换一种解法。她用提速、删代码、把历史故障变成属性测试、检查隐藏假设举例。"
+  },
+  "T16": {
+    "title": "小补丁也会成为下次的范例",
+    "url": "https://x.com/poteto/status/2121646643124809848",
+    "summary": "一个临时处理被保留下来，下一个助手可能照搬。她提醒，在允许修复的场景下，要评估解决共同原因是否比继续加例外更划算。"
+  },
+  "T13": {
+    "title": "把状态变化画出来找遗漏",
+    "url": "https://x.com/poteto/status/2115880102601101414",
+    "summary": "她介绍将状态图工具与模型检查配合使用。一次用户操作可能经过多个内部状态，画出允许的跳转后，更容易发现原先没有考虑的路径。"
+  },
+  "V05@34:52": {
+    "title": "LIVE: Poteto (creator of pstack) on shipping 1,000's of PR's a month at SpaceX · 34:52",
+    "url": "https://www.youtube.com/watch?v=MN9dGgmLyso&t=2092s",
+    "summary": "把一批问题放到一起看，有机会发现多个投诉其实指向同一个缺陷。"
+  },
+  "V07@00:48": {
+    "title": "How a SpaceX AI Engineer Builds a Team of AI Agents · 00:48",
+    "url": "https://www.youtube.com/watch?v=7jeWwLvx0F0&t=48s",
+    "summary": "写代码用时缩短了，她却发现自己在审查上花了更多时间。"
+  },
+  "V05@19:39": {
+    "title": "LIVE: Poteto (creator of pstack) on shipping 1,000's of PR's a month at SpaceX · 19:39",
+    "url": "https://www.youtube.com/watch?v=MN9dGgmLyso&t=1179s",
+    "summary": "重复的测量和格式转换可以固定为命令，避免每次都临时写一套脚本，测量条件也更容易保持一致。"
+  },
+  "T05": {
+    "title": "把审查意见变成能检查的问题",
+    "url": "https://x.com/poteto/status/2117437607940681849",
+    "summary": "她回顾自己使用对抗式审查的经历，发现让模型持续挑刺容易产生大量假设。遇到可运行、可测量的问题，把一部分时间改用于实验或建模更有帮助。"
+  },
+  "T29": {
+    "title": "证明有边界，先把假设说清楚",
+    "url": "https://x.com/poteto/status/2118416074601545968",
+    "summary": "模型检查可以找出状态变化的问题，却不能替人确认写下来的规则是否符合用户意图。她建议把结构约束、实际试用和必要的形式验证配合起来。"
+  },
+  "T34": {
+    "title": "画一张用户能走通的功能地图",
+    "url": "https://x.com/poteto/status/2082874054483255805",
+    "summary": "应用怎么打开、功能藏在哪儿、哪里可以观察结果，都会影响助手能否独立验收。产品变动以后，验证说明也要跟着更新。"
+  },
+  "T25": {
+    "title": "判断产量前先问结果是否值得信任",
+    "url": "https://x.com/poteto/status/2108290818746528017",
+    "summary": "她讨论了产出规模在工具改变后的意义，也强调能否信任交付结果是重要前提。不能只拿一项工作量数字代表实际价值。"
+  },
+  "T02": {
+    "title": "怎样判断团队写的规则有没有用",
+    "url": "https://x.com/poteto/status/2128595523787431957",
+    "summary": "把给 AI 看的文字做一次清点。能自动检查的内容迁入检查工具。剩下的说明分成不同版本，用相同任务重复测试，让不知道版本的人打分。"
+  },
+  "V07@17:47": {
+    "title": "How a SpaceX AI Engineer Builds a Team of AI Agents · 17:47",
+    "url": "https://www.youtube.com/watch?v=7jeWwLvx0F0&t=1067s",
+    "summary": "改写一条工作方法前先设评分条件，让新旧版本处理同样的任务，避免只靠主观印象判断。"
+  },
+  "T07": {
+    "title": "带着能试的东西讨论",
+    "url": "https://x.com/poteto/status/2121417335055831368",
+    "summary": "讨论一个可逆的小想法时，做出最小可见的效果，可以让双方更快发现真正的分歧。"
+  },
+  "D16": {
+    "title": "让方案真正不同",
+    "url": "https://x.com/poteto/status/2132991639727849748",
+    "summary": "避开常见解法，先并行探索五种不同原型"
+  },
+  "T24": {
+    "title": "同时跟进多个任务时，摘要应该帮助决定",
+    "url": "https://x.com/poteto/status/2109024196760305861",
+    "summary": "她在并行推进多个项目时，希望快速看懂自上次交流以来的变化，尤其重视需要本人决定的事项及其背景。"
+  }
+}
